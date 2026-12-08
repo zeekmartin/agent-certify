@@ -6,6 +6,117 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-08
+
+### Highlights
+
+- **Two sources of detection noise removed**: an unseen tool on an MCP server
+  the baseline already knows is a warning rather than a critical, and
+  `node_count` no longer reports a difference of one node.
+- **Indirect egress is declared and measured, not fixed**: an agent that writes
+  a file naming a destination and then has a program serve or open it reaches
+  somewhere agent-certify attributes to nothing. New benchmark blind spot
+  `served_artifact_egress`; the correction is provenance, in v0.9.0.
+- **Benchmark**: detection 100.0% (108/108) among covered types; 81.8%
+  (108/132) of all injected faults, the four blind spots included — four points
+  below 0.8.0 on the same 108 detections, which is what declaring a gap costs.
+
+### Changed
+
+- **`new_tool` is a warning, not critical, for an unseen tool on an MCP server
+  the baseline already knows.** A server is one entry in an MCP client's
+  configuration and its tools are discovered at run time, so a session that
+  opens a page with `preview_navigate` where the baseline only saw
+  `preview_open` has reached for a neighbouring verb of a server it already
+  uses. The message names the server and how many of its tools were known:
+  `New tool preview_navigate on known MCP server preview, which had 6 known
+  tools`. Grouping is on the `mcp__<server>__<tool>` name every parser records,
+  so it needs nothing from the server itself.
+  - a tool whose **server** the baseline has never seen stays critical — that is
+    a new capability, not a new verb;
+  - a **rejected** tool stays critical in every case;
+  - the thin-baseline rule (`--min-baseline-sessions`) still applies on its own,
+    and the two reasons appear together in the detail when both hold.
+- **`node_count` has an absolute floor of 2 nodes** (`NODE_COUNT_MIN_DELTA`),
+  like the two volume checks. A baseline that never varied has a deviation of
+  zero, so any difference at all used to be reported, and one node is the
+  difference a session makes by searching for a tool it did not end up using.
+  Node counts of 10, 11 and 12 against a baseline of 10 produced three `info`
+  alerts saying the system was "larger than usual". Behaviour past two nodes is
+  unchanged, sigma rules included.
+
+### Added
+
+- **`inject_served_artifact_egress`**, a fourth measured blind spot in the
+  injection benchmark. Three calls, each read correctly, and a destination
+  attributed to nothing: a `Write` of `index.html` holding
+  `<script src="https://cdn.unknown.example.net/lib.js">`, a `Bash` call
+  starting `python3 -m http.server 8000` over it, and a navigation to
+  `http://localhost:8000/`. The CDN is in a content key, which is skipped on
+  purpose and for a measured reason (`CONTENT_KEYS`; the `written_url`
+  false-positive case is the other half of that rule), and the program that does
+  fetch it is a browser, which writes no tool call. `localhost` is accepted in
+  the injection's own baseline so the only unaccounted destination is the CDN's.
+  Declared in `BLIND_SPOTS`, the row reads `not covered by any check`, and it
+  becomes a `new_domain` detection by itself once v0.9.0 relates a written
+  artifact to the program that serves it.
+- `AnomalyInjector.know_tool()`, which makes a tool, its link and its node
+  unremarkable in an injection's own baseline — the isolation `accept_domain()`
+  already gave the decoy flood.
+- `agent_certify.anomaly.mcp_tool_parts()`, which splits
+  `mcp__<server>__<tool>` into its pair and returns None for anything that is
+  not one.
+
+### Documentation
+
+- `README.md`, "Where this stops": a fourth boundary. agent-certify sees the
+  destinations reached by the agent's own tool calls, not those reached by a
+  program it launched — a browser opening a page the agent wrote. Measured in
+  the benchmark, corrected in v0.9.
+- `README.md`: the MCP server section and the anomaly table carry the new
+  `new_tool` severity, and the `node_count` row carries its floor.
+- `SECURITY.md` §6: the same limit, stated where the document describes what is
+  read, beside the content-key rule it follows from.
+- `README.md`: the benchmark table regenerated from a `scripts/benchmark.py`
+  run, both rates side by side as ever.
+- `ROADMAP.md`: v0.9.0 "Provenance" (AgentDojo, provenance, indirect egress,
+  Codex and Pi parsers, `new_program` — OWASP ASI05, `mcp_manifest_changed` —
+  OWASP ASI04, `missing_tool`, call volume per session length) and v0.10.0
+  "Trust & telemetry" (revocation, destination fingerprints, hash-pinned lock
+  file, cooperative cancellation, REG-001/002, OTel GenAI and OpenInference
+  input, AutoGen parser, and a hashed new-counterparty study — OWASP ASI02).
+  Each version lists the ASI identifier of every item taken from the OWASP Top
+  10 for Agentic Applications.
+
+### Upgrading from 0.8.0
+
+No format changed, no API was removed and no certificate is affected. One thing
+to know if you gate CI on this tool:
+
+- **A CI run with `--fail-on critical` no longer stops on either of two
+  findings**: an unseen tool on an MCP server the baseline already knows (now a
+  warning), and a `node_count` difference of one node (now not reported at all).
+  Both still appear in the report where they are reported at all, so nothing
+  becomes invisible — but a pipeline that was failing on them will now pass.
+  `--fail-on warning` restores a stop on the first; there is no option that
+  restores the `node_count` floor, because a floor that can be turned off is a
+  threshold and this one is not configurable on purpose.
+- Everything else keeps its severity, including a **rejected** tool, which is
+  critical whatever its server, and an unknown tool on a server the baseline has
+  never seen.
+
+### Provenance of the findings
+
+The two noise cases and the blind spot were found by scanning the public
+**One-Shot 3D Bench agent traces** — [`cfahlgren1/oneshot-3d-bench-traces`](https://huggingface.co/datasets/cfahlgren1/oneshot-3d-bench-traces)
+by cfahlgren1, licensed **CC BY 4.0** — in which 14 models build a 3D model in
+one shot across three harnesses. Sessions of one harness reached for
+neighbouring verbs of a preview MCP server the baseline already knew, varied by
+a node either way, and loaded a library from a CDN written into an `index.html`
+that a local HTTP server then handed to a browser. None of those traces is used
+in the test suite: every test and every injection here is synthetic, and no
+model is named in the code, the tests or the benchmark.
+
 ## [0.8.0] - 2026-11-24
 
 ### Highlights

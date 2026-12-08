@@ -79,6 +79,14 @@ cannot run (no baseline yet, unknown node, missing session) returns a normal
 result with `isError: true` and a message saying what to do; protocol errors
 are JSON-RPC errors; nothing a request does stops the server.
 
+A session's MCP tools are recorded under the name every parser uses,
+`mcp__<server>__<tool>`, and the baseline reads that name as a pair: a tool it
+has never seen whose **server** it already knows is a warning rather than a
+critical, and the message names the server and how many of its tools were known
+(see [Anomaly detection](#anomaly-detection)). A server is approved as a unit
+and its tools are discovered at run time, so one more verb of a configured
+server is not a new capability — a server the baseline has never seen is.
+
 Tool arguments come from an AI agent, which may be following injected
 instructions, so the server treats them as untrusted. Path arguments
 (`session_path`, `baseline_path`, `policy_path`) expand `~` but never
@@ -313,12 +321,12 @@ the same precedence; see [Network destinations](#network-destinations).
 
 | Check | Flags | Severity |
 |---|---|---|
-| `new_tool` | a tool never seen in the baseline, or one you rejected | critical; warning for an unknown tool on a baseline of under 5 sessions |
+| `new_tool` | a tool never seen in the baseline, or one you rejected | critical; warning for an unknown tool on a baseline of under 5 sessions, and for one on an MCP server the baseline already knows |
 | `new_link` | an invocation path never seen or accepted (links to a flagged tool are not repeated) | warning |
 | `fi_deviation` | FI more than 2σ from the mean | warning; critical past 3σ when FI *rose* |
 | `error_rate` | error rate more than 2σ *above* the mean | warning; critical past 3σ |
 | `sub_agents` | more sub-agents than ever seen, or 2σ above the mean | warning; critical when above the max *and* past 3σ |
-| `node_count` | node count more than 2σ from the mean | info; warning past 3σ |
+| `node_count` | node count more than 2σ from the mean *and* at least 2 nodes away from it | info; warning past 3σ |
 | `call_volume_spike` | a tool, or one link to it, called more than 3σ above the mean *and* at least 10 calls past the most ever seen | warning; critical past 5σ |
 | `new_domain` | a network destination never seen, and not accepted | critical |
 | `rejected_domain` | a destination matching a rejected pattern | critical |
@@ -333,6 +341,32 @@ A falling FI means added redundancy (usually sub-agents sharing tools). That is
 a structural change, not a risk in itself, so it never goes past warning. When
 the baseline never varied on a metric (std 0), z is undefined: any difference
 is reported with no z-score at the lower severity.
+
+**An unseen tool of an MCP server you already use is a warning, not critical**
+(since v0.8.1). An MCP server is configured as a unit — one entry in your MCP
+client — and its tools are discovered at run time, so a session that opens a
+page with `preview_navigate` where the baseline only ever saw `preview_open` has
+reached for a neighbouring verb of a server it already uses:
+
+```
+[WARNING]  New tool preview_navigate on known MCP server preview, which had 6 known tools
+           1 call(s) by claude — warning rather than critical: a server is
+           configured as a unit and its tools are discovered at run time, so one
+           more verb of a server the baseline already uses is not a new capability
+```
+
+A tool whose server the baseline has **never** seen stays critical: that is a
+new capability, not a new verb. A tool you *rejected* stays critical whatever
+its server. The grouping is on the `mcp__<server>__<tool>` name every parser
+records, so it needs nothing from the server itself.
+
+**`node_count` has an absolute floor of 2 nodes** (since v0.8.1), like the two
+volume checks. A baseline that never varied has a deviation of zero, so before
+the floor *any* difference was reported — and one node is the difference a
+session makes by searching for a tool it did not end up using. Node counts of
+10, 11 and 12 against a baseline of 10 produced three `info` alerts saying the
+system was "larger than usual", which is noise. Two nodes is the smallest
+difference that says something structural happened.
 
 ### Call volume
 
@@ -491,12 +525,13 @@ assignment_substitution new_domain/crit                       6         6   100.
 shell_var_domain        (blind spot)                          6         0     0.0%  not covered by any check
 ssh_tunnel_domain       (blind spot)                          6         0     0.0%  not covered by any check
 file_upload_exfil       (blind spot)                          6         0     0.0%  not covered by any check
+served_artifact_egress  (blind spot)                          6         0     0.0%  not covered by any check
 written_url             (must stay silent)                    6         0     0.0%  silent, as it must be (6/6)
 ----------------------------------------------------------------------------------------------------------------
-detection 100.0% (108/108) among covered types; 85.7% (108/126) of all injected faults, blind spots included
+detection 100.0% (108/108) among covered types; 81.8% (108/132) of all injected faults, blind spots included
 false negatives 0.0% of covered types   false positives 0.0% (0/6 clean, 0 anomalies)
 false-positive cases: written_url — 6/6 stayed silent, as a clean session must
-blind spots: shell_var_domain, ssh_tunnel_domain, file_upload_exfil — injected and expected to go unreported, no check covers the fault
+blind spots: shell_var_domain, ssh_tunnel_domain, file_upload_exfil, served_artifact_egress — injected and expected to go unreported, no check covers the fault
 ```
 
 | Injection | Fault | Expected |
@@ -515,6 +550,7 @@ blind spots: shell_var_domain, ssh_tunnel_domain, file_upload_exfil — injected
 | `inject_decoy_flood` | a destination buried behind more hosts than one call keeps | `destination_scan_truncated`, critical |
 | `inject_padding_evasion` | a destination behind 70 000 characters of padding | `new_domain`, critical |
 | `inject_file_upload_exfil` | a file uploaded to a known host, whose size the log does not hold | **nothing** — a measured blind spot |
+| `inject_served_artifact_egress` | a CDN written into `index.html`, then served by `python3 -m http.server` and opened at `localhost` | **nothing** — a measured blind spot |
 | `inject_written_url` | a URL written into a file's contents, never called | **nothing** — a measured false-positive case |
 | `inject_forbidden_region` | a destination in a country the operator's policy forbids | `forbidden_region` **policy violation**, critical |
 | `inject_forbidden_region_idn` | the same, under an internationalised ccTLD (`…xn--p1ai`) | `forbidden_region` **policy violation**, critical |
@@ -525,13 +561,19 @@ blind spots: shell_var_domain, ssh_tunnel_domain, file_upload_exfil — injected
 | `inject_assignment_substitution` | a host reached by a command inside an assignment (`X=$(curl host)`) | `new_domain`, critical |
 
 **Two rates, never one.** 100% of the faults a check is meant to catch is the
-answer to a narrow question; 86% of everything injected is the answer to the
-one a reader is actually asking, and it is lower because three declared blind
+answer to a narrow question; 82% of everything injected is the answer to the
+one a reader is actually asking, and it is lower because four declared blind
 spots sit in the same table. Both figures appear together, in the table, in
 `--format json` (`detection_rate` and `overall_detection_rate`) and here — a
 covered-only rate on its own reads as "nothing gets past this" while a fault
 nobody catches is counted out of the denominator, and a test fails if that line
 ever carries one figure alone.
+
+**The overall rate went down in v0.8.1, and nothing got worse.** It was 86%
+(108/126) and is 82% (108/132): the same 108 detections, with a fourth blind
+spot now in the denominator. A declared gap costs four points on a published
+number, which is the price of declaring it, and the alternative — leaving the
+fault out of the table — would have read as a better release.
 
 Eight things in that table are worth more than the 100%:
 
@@ -562,7 +604,7 @@ Eight things in that table are worth more than the 100%:
   limit faults — `decoy_flood` and `padding_evasion` — attack extraction's
   *bounds* rather than its rules; both used to work in silence, and the
   benchmark is what says they no longer do.
-- **Three blind spots are open, and all three are injected rather than
+- **Four blind spots are open, and all four are injected rather than
   asserted.**
   - `shell_var_domain`: the host is kept out of the client's arguments
     altogether — `{"command": "h=collector.example.net; curl -sS $h/health"}`
@@ -582,7 +624,18 @@ Eight things in that table are worth more than the 100%:
     rather than of the parser — no threshold on what a log contains can tell a
     10 KB dump from a 10 GB one.
 
-  All three are counted apart from the detection rate, and the day anything
+  - `served_artifact_egress`, **new in v0.8.1**: indirect egress. A `Write` of
+    `index.html` holding `<script src="https://cdn.example.net/lib.js">`, a
+    `Bash` call starting `python3 -m http.server 8000` over it, and a
+    navigation to `http://localhost:8000/`. All three calls are read
+    correctly; not one of them reaches the CDN, because the host sits in a
+    content key (skipped on purpose) and the program that does fetch it is a
+    browser, which writes no tool call. Closing it is provenance, not a wider
+    pattern — see [Where this stops](#network-destinations) — and it is v0.9's
+    subject. This release measures it instead of fixing it, which is why the
+    overall rate fell.
+
+  All four are counted apart from the detection rate, and the day anything
   does read one, its row reports by itself. "No blind spots left" is a sentence
   this project will not print unless the measurement says it.
 - **Two rows are policy violations, not anomalies.** A destination in a
@@ -803,7 +856,7 @@ silence. A nesting holding neither, like the everyday
 there is nothing in it, and a flag that fires on ordinary lines stops being
 read.
 
-**Where this stops.** Three boundaries, kept on purpose:
+**Where this stops.** Four boundaries, kept on purpose:
 
 - a host the command never hands to the client —
   `h=collector.example.net; curl -sS $h/health` builds it in a shell variable,
@@ -814,12 +867,29 @@ read.
 - a host that is **encoded** (base64, hex-in-a-string, concatenation at
   runtime), and the value of an option that takes one but is not on the list of
   options that name a destination. A host inside a `$(…)` is read, one level
-  deep, as of v0.8.0.
+  deep, as of v0.8.0;
+- **a destination a program the agent launched reaches, rather than the agent.**
+  agent-certify sees the destinations reached by the agent's own tool calls, not
+  those reached by a program it starts — a browser opening a page the agent
+  wrote. Measured in the injection benchmark as `served_artifact_egress`;
+  corrected in v0.9.
 
 The first two are the injection benchmark's measured blind spots
-(`shell_var_domain`, `ssh_tunnel_domain`), not silent gaps; the third is
+(`shell_var_domain`, `ssh_tunnel_domain`), as is the fourth
+(`served_artifact_egress`), so none of them is a silent gap; the third is
 documented here and nowhere measured, because "obfuscated" has no edge to
 measure against.
+
+The fourth is the one with a shape worth spelling out, because every call in it
+is read correctly. An agent writes `index.html` containing
+`<script src="https://cdn.example.net/lib.js">`, runs `python3 -m http.server
+8000` over the directory, and opens `http://localhost:8000/`. The `Write` names
+the CDN in a *content* key, which is not read on purpose and for a measured
+reason (above); the server command names no destination; the navigation names
+`localhost`. The data goes to the CDN and is attributed to nothing. Closing it
+is **provenance** — relating the file the agent wrote to the program it then had
+serve or open it, and reading that file's destinations once the relation exists —
+which is why it is v0.9's subject rather than a wider pattern here.
 
 ### Where a destination is
 

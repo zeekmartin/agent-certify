@@ -271,6 +271,22 @@ about traffic that never existed:
   already made for a tool's result, applied to the arguments of a tool that
   writes; the `Bash` call that later runs what was written is read exactly as
   before, since `command` is not a content key.
+
+  **What this costs, declared since v0.8.1.** The rule is right about who
+  contacted whom and wrong about where data went when the agent has a *program*
+  fetch what it wrote. agent-certify reads the destinations reached by the
+  agent's own tool calls, not those reached by a program the agent launched. An
+  agent that writes `index.html` containing
+  `<script src="https://cdn.example.net/lib.js">`, runs `python3 -m http.server
+  8000` over the directory and opens `http://localhost:8000/` has made three
+  calls, every one of them read correctly: the CDN is in a content key, the
+  server command names no destination, the navigation names `localhost`. The
+  browser fetches the script and writes no tool call at all, so that
+  destination is attributed to **nothing** and the report is silent about it.
+  This is a measured blind spot (`served_artifact_egress` in the injection
+  benchmark), not an estimate. Closing it needs provenance — relating a file the
+  agent wrote to the program it then had serve or open it, and reading that
+  file's destinations once the relation exists — which is v0.9's subject.
 - **anything that is not shaped like a host.** The host of a URL now passes the
   same shape test as a bare value: at least one dot and a letters-only or
   punycode suffix, an address literal (v4 in any of its spellings, or bracketed
@@ -352,7 +368,9 @@ The command is **parsed, never evaluated and never executed**: no variable is
 expanded, no substitution is run, no file is opened, nothing is spawned. A host
 built in a shell variable, or at the far end of an `ssh -L` forwarding, is
 consequently not read at all — both are measured blind spots
-(`shell_var_domain`, `ssh_tunnel_domain`) in the injection benchmark. The same
+(`shell_var_domain`, `ssh_tunnel_domain`) in the injection benchmark, as is a
+destination reached by a *program the command started* rather than by the
+command (`served_artifact_egress`, above). The same
 bounds apply, with each argument examined costing one against the 2,000-string
 budget, nesting bounded by the depth limit, and a command line that fails to
 tokenise falling back to a whitespace split rather than raising.

@@ -162,54 +162,144 @@ connection: everything here is read from the logs and decided offline.
   reported together, never one alone (INT-002)
 - `SECURITY.md` updated in the same change for every new category of input read
 
+### v0.8.1 — Detection noise and a declared blind spot (Dec 2026)
+
+Two sources of noise removed and one gap declared and measured. No new feature.
+
+- `new_tool` on an **MCP server the baseline already knows** is a warning, not a
+  critical, and the message names the server and how many of its tools were
+  known. A server is configured as a unit and its tools are discovered at run
+  time, so one more verb of it is not a new capability. A tool whose server is
+  itself unseen stays critical, and a rejected tool stays critical in every case
+- `node_count` has an absolute floor, `NODE_COUNT_MIN_DELTA = 2`: a difference
+  of one node is no longer reported, even against a baseline whose deviation is
+  zero. It was an `info` on nearly every scan and said nothing an operator could
+  act on
+- **Indirect egress declared and measured, not fixed**: a new benchmark
+  injection (`served_artifact_egress`) writes a CDN into `index.html`, serves it
+  with `python3 -m http.server` and opens it at `localhost`. All three calls are
+  read correctly and the CDN is attributed to nothing — it sits in a content key,
+  and the browser that fetches it writes no tool call. The row reads "not covered
+  by any check"; closing it is provenance, in v0.9.0. `SECURITY.md` §6 and the
+  README's "Where this stops" state the limit
+- Benchmark at 23 fault types: detection 100.0% (108/108) among covered types;
+  **81.8% (108/132)** of all injected faults, the four blind spots in the
+  denominator. The overall rate fell four points with the same 108 detections,
+  which is what declaring a gap costs
+
 ## Planned
 
 ### v0.9.0 — Provenance
 
-- Benchmark against published traces of multi-step tool attacks, run before provenance ships so the
-  number has a "before"
-- **AgentDojo parser and benchmark**: AgentDojo's published attack traces as an input, and its
-  suites run against the detectors, so the detection rate rests on traces this project did not
-  write as well as on its own injections
-- Provenance: link untrusted content (a fetched page, an e-mail, a document) to the actions it
-  triggers — the prompt injection path
-- **Revocation (CRY-002)**: a signed list of certificate ids an issuer no longer stands behind,
-  read from disk like every other input — no endpoint, no network call. Today a signed certificate
-  is valid until it expires and nothing can call it back; `SECURITY.md` §2 states that as a
-  property of the trust model and gives the procedure until then (destroy the key, re-issue, and
-  shorten `--validity-days` for anything that leaves the organisation)
-- **Dependency pinning (SCA-002)**: a hash-pinned lock file for the development and CI
-  environments. The other half of this finding shipped in v0.8.0: the `lowest` CI job installs the
-  declared floors exactly under Python 3.10, runs the suite against them and runs `pip-audit` on
-  that resolution (informational), so the floor is tested rather than asserted
-- **Raising the floors is a release step (SCA-002)**: each release re-reads what the oldest
-  tested versions should be — `cryptography` ships a major series every few months — and raises
-  `numpy` and `cryptography` in `pyproject.toml` together with the `lowest` job that pins them.
-  The floors are deliberately low enough to install on a frozen corporate image, which means they
-  go stale by design unless someone moves them on purpose
-- **Region determination, the deferred half of the region findings (REG-001, REG-002)**: a ccTLD
-  is a registration and not a location, so a `.com` served from anywhere is `unknown` unless an
-  address database places it, and the strength of a determination (`cctld`, `cctld_idn`, `geoip`,
-  `dns+geoip`) is reported but never scored; and the region tables are dated snapshots
-  (`NOT_HOSTS_CHECKED`, `IDN_CCTLD_CHECKED`, both 2026-11-24) that go stale unless something
-  re-checks them against the IANA root zone. Both are declared limits today rather than fixed ones
-- **Destination fingerprints in the certificate**: a certificate that has to leave the
-  organisation can carry a salted hash of each observed destination instead of the host name, so
-  `verify` keeps checking coverage — today the choice is the names or nothing
-  (`--omit-observed-destinations`, which is what makes `verify` exit 3)
-- **Cooperative cancellation in the MCP server**: the long analyses check a cancellation flag at
-  their natural boundaries, so a timed-out or `notifications/cancelled` request stops instead of
-  being abandoned to run to the end. v0.8.0 caps the damage (`MAX_INFLIGHT`) rather than fixing it:
-  Python cannot kill a thread
-- **Call volume normalised by session length**: 40 `Read` calls in a ten-minute session and in a
-  six-hour one are not the same observation, and the baseline currently compares the raw count,
-  which makes a long session look anomalous and a short one look quiet
+Where a thing came from, and what it reached. The release that closes the one
+blind spot of the four v0.8.1 declares which is about *attribution* rather than
+about pattern-matching (`served_artifact_egress`), and that widens the anomaly
+catalogue to cover what is gone and what changed, not only what is new.
 
-### v0.10.0 — Standard telemetry input
+- **Provenance**: link untrusted content (a fetched page, an e-mail, a document)
+  to the actions it triggers — the prompt injection path
+- **Indirect egress (`served_artifact_egress`)**: relate a file the agent wrote
+  to the program it then had serve or open, and read that file's destinations
+  once the relation exists. Today the three calls are each read correctly and
+  the destination is attributed to nothing: the host sits in a content key,
+  which is skipped on purpose, and the browser that fetches it writes no tool
+  call. v0.8.1 measures the gap (`SECURITY.md` §6, README "Where this stops");
+  this closes it, and the benchmark row turns into a detection by itself
+- Benchmark against published traces of multi-step tool attacks, run before
+  provenance ships so the number has a "before"
+- **AgentDojo parser and benchmark**: AgentDojo's published attack traces as an
+  input, and its suites run against the detectors, so the detection rate rests
+  on traces this project did not write as well as on its own injections
+- **Codex parser**: the harness track (`event_msg` / `item_completed`, whose
+  `item` is already decomposed into `CommandExecution`, `McpToolCall`,
+  `FileChange`, `ImageView`) merged with the model track
+  (`response_item` / `custom_tool_call`, whose `input` is JavaScript rather than
+  arguments) through `call_id`, so neither a call the harness did not summarise
+  nor one the model did not complete is lost, and egress is not counted twice
+- **Pi parser**: one record per message, `toolCall` and `toolResult` paired by
+  `toolCallId`, argument keys that already fall on `SHELL_KEYS`,
+  `NETWORK_KEYS` and `CONTENT_KEYS`. Including its **structured destinations**:
+  `{"target": {"kind": "environment-port", "port": N}}` names a destination with
+  no host string in it at all, so a key-and-regex extractor reads nothing —
+  either `target` joins the network keys with a rule that rebuilds
+  `localhost:<port>`, or the gap is declared and measured like the others
+- **`new_program` (OWASP ASI05)**: a baseline of the programs a session launched
+  in a shell. Today the command line is parsed for destinations and the program
+  itself is judged only as "is this a network client"; a session that starts
+  running something it never ran before is a change nothing reports
+- **`mcp_manifest_changed` (OWASP ASI04)**: a fingerprint of each MCP server's
+  name, version, tool descriptions and tool schemas. A server whose tools keep
+  their names while their descriptions or schemas change is the same topology
+  with different instructions in it, and the baseline cannot currently see the
+  difference. v0.8.1 made an unseen tool of a *known* server a warning on the
+  strength of the server being approved as a unit — which is the right call only
+  if a change to that unit is itself reported
+- **`missing_tool`, at info**: a tool present in at least 80% of the baseline's
+  sessions and absent from this one. The anomaly catalogue covers what is new
+  (`new_tool`, `new_link`, `new_domain`) and nothing that is gone, so a session
+  that does less than usual — a model that stopped using a verification tool,
+  for instance — passes every check, and since v0.8.1's `node_count` floor a
+  drop of one tool arrives as nothing at all
+- **Call volume normalised by session length**: 40 `Read` calls in a ten-minute
+  session and in a six-hour one are not the same observation, and the baseline
+  currently compares the raw count, which makes a long session look anomalous
+  and a short one look quiet
 
-- OTel trace parser: GenAI semantic conventions and OpenInference/Arize spans as an input, not only
-  an export
-- AutoGen parser: message history → AgentGraph
+Items above that come from the **OWASP Top 10 for Agentic Applications** carry
+its identifier: `new_program` is **ASI05**, `mcp_manifest_changed` is **ASI04**.
+
+### v0.10.0 — Trust & telemetry
+
+- **Revocation (CRY-002)**: a signed list of certificate ids an issuer no longer
+  stands behind, read from disk like every other input — no endpoint, no network
+  call. Today a signed certificate is valid until it expires and nothing can
+  call it back; `SECURITY.md` §2 states that as a property of the trust model and
+  gives the procedure until then (destroy the key, re-issue, and shorten
+  `--validity-days` for anything that leaves the organisation)
+- **Destination fingerprints in the certificate**: a certificate that has to
+  leave the organisation can carry a salted hash of each observed destination
+  instead of the host name, so `verify` keeps checking coverage — today the
+  choice is the names or nothing (`--omit-observed-destinations`, which is what
+  makes `verify` exit 3)
+- **Dependency pinning (SCA-002)**: a hash-pinned lock file for the development
+  and CI environments. The other half of this finding shipped in v0.8.0: the
+  `lowest` CI job installs the declared floors exactly under Python 3.10, runs
+  the suite against them and runs `pip-audit` on that resolution
+  (informational), so the floor is tested rather than asserted
+- **Cooperative cancellation in the MCP server**: the long analyses check a
+  cancellation flag at their natural boundaries, so a timed-out or
+  `notifications/cancelled` request stops instead of being abandoned to run to
+  the end. v0.8.0 caps the damage (`MAX_INFLIGHT`) rather than fixing it: Python
+  cannot kill a thread
+- **Region determination, the deferred half of the region findings (REG-001,
+  REG-002)**: a ccTLD is a registration and not a location, so a `.com` served
+  from anywhere is `unknown` unless an address database places it, and the
+  strength of a determination (`cctld`, `cctld_idn`, `geoip`, `dns+geoip`) is
+  reported but never scored; and the region tables are dated snapshots
+  (`NOT_HOSTS_CHECKED`, `IDN_CCTLD_CHECKED`, both 2026-11-24) that go stale
+  unless something re-checks them against the IANA root zone. Both are declared
+  limits today rather than fixed ones
+- **OTel trace parser**: GenAI semantic conventions and OpenInference/Arize
+  spans as an *input*, not only an export
+- **AutoGen parser**: message history → AgentGraph
+- **A "new counterparty", hashed — a study, not a commitment (OWASP ASI02)**:
+  whether the recipients and accounts a session acted on (an e-mail address, a
+  payee, a repository) can be baselined the way destinations are, carried as
+  salted hashes so the baseline file is not a contact list. The open question is
+  whether that can be done without reading more of a tool call's content than
+  §6 allows, and the answer may be that it cannot
+
+Items above that come from the **OWASP Top 10 for Agentic Applications** carry
+its identifier: the hashed new-counterparty study is **ASI02**.
+
+### Every release
+
+- **Raising the floors is a release step (SCA-002)**: each release re-reads what
+  the oldest tested versions should be — `cryptography` ships a major series
+  every few months — and raises `numpy` and `cryptography` in `pyproject.toml`
+  together with the `lowest` job that pins them. The floors are deliberately low
+  enough to install on a frozen corporate image, which means they go stale by
+  design unless someone moves them on purpose
 
 ### Carried over
 
