@@ -10,8 +10,8 @@ package injects faults whose answer is known into clean sessions and scores
 * :class:`~agent_certify.benchmark.injector.AnomalyInjector` — one method per
   fault (new tool, error spike, new agent, volume spike, forbidden tool,
   foreign domain, shell-command domain, wrapped-shell domain, shell-variable
-  domain, ssh-tunnel domain), each returning a copy of the session with that
-  fault in it;
+  domain, ssh-tunnel domain, served-artifact egress), each returning a copy of
+  the session with that fault in it;
 * :class:`~agent_certify.benchmark.runner.BenchmarkRunner` — injects every
   fault into every session, runs the checks and reports detection rate, false
   positive rate, false negative rate and blind spots, per fault type;
@@ -57,6 +57,18 @@ named only in the middle of an option value that does not name a destination
 unsaid, counted separately so they neither inflate the detection rate nor drop
 out of the report, and each turns into a detection the day extraction reaches
 that far.
+
+**Indirect egress is the blind spot v0.8.1 added to the table rather than to
+the checks** (``served_artifact_egress``). An agent writes a file that names a
+destination, then has a program it starts serve or open that file: a ``Write``
+of ``index.html`` with ``<script src="https://cdn.unknown.example.net/lib.js">``
+in it, ``python3 -m http.server 8000``, and a navigation to
+``http://localhost:8000/``. All three calls are read correctly and not one of
+them reaches the CDN — the host is in a content key, which is skipped on
+purpose, and the program that does fetch it is a browser, which writes no tool
+call. Closing it is **provenance**, not a wider pattern: the file the agent
+wrote has to be related to the program it then started. That is v0.9's subject,
+and the row reports by itself the day the relation exists.
 """
 from agent_certify.benchmark.injector import (
     ANOMALY_TYPES,

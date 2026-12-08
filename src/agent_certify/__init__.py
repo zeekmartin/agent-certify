@@ -2,12 +2,12 @@
 # Copyright 2026 Cognitive Engineering (Switzerland)
 # SPDX-License-Identifier: Apache-2.0
 """agent-certify: structural verification of multiagent systems."""
-#: The version this tree builds. This is the 0.8.0 release commit: the tree
-#: writes ``cert_format`` 3, which no earlier version reads, so the version
-#: and the format have to move together. See MIN_VERSION_FOR_FORMAT in
-#: certificate.py — the table ties a certificate format to the oldest version
-#: allowed to write it, and a test ties this string to that table.
-__version__ = "0.8.0"
+#: The version this tree builds. The tree writes ``cert_format`` 3, which no
+#: version before 0.8.0 reads, so the version and the format have to move
+#: together. See MIN_VERSION_FOR_FORMAT in certificate.py — the table ties a
+#: certificate format to the oldest version allowed to write it, and a test ties
+#: this string to that table. 0.8.1 changes no format.
+__version__ = "0.8.1"
 
 from agent_certify.anomaly import Anomaly, AnomalyDetector, AnomalyReport
 from agent_certify.baseline import Baseline, BaselineLearner, load_baseline

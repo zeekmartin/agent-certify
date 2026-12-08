@@ -169,8 +169,9 @@ class BenchmarkResult:
 
         The denominator of :attr:`overall_detection_rate`. A fault nobody
         catches is still a fault that was injected, and leaving it out of the
-        denominator is how a detection rate flatters itself: the three blind
-        spots are declared, so the honest figure counts them.
+        denominator is how a detection rate flatters itself: every blind spot
+        is declared (:data:`~agent_certify.benchmark.injector.BLIND_SPOTS`), so
+        the honest figure counts them.
         """
         return [t for t in self.per_type if not t.false_positive]
 
@@ -233,7 +234,7 @@ class BenchmarkResult:
         plural = "y" if self.clean_anomalies == 1 else "ies"
         # Both rates, always together. The covered-only rate is the answer to a
         # narrower question, and on its own it reads as "we catch everything"
-        # while three declared faults go unreported — so it never appears here,
+        # while declared faults go unreported — so it never appears here,
         # in the JSON summary or in the README without the second figure beside
         # it. See INT-002.
         totals = (f"detection {_pct(self.detection_rate).strip()} "

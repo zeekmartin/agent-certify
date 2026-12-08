@@ -11,7 +11,10 @@ check           flags                                      severity
 new_tool        a tool never seen in the baseline, or one   critical; warning for
                 the operator rejected                      an unknown tool on a
                                                            baseline of under
-                                                           MIN_BASELINE_SESSIONS
+                                                           MIN_BASELINE_SESSIONS,
+                                                           and for one on an MCP
+                                                           server the baseline
+                                                           already knows
 new_link        an invocation path never seen (by role)    warning
 fi_deviation    FI more than 2 sigma from the mean         warning; critical past
                                                            3 sigma when FI *rose*
@@ -19,7 +22,9 @@ error_rate      error rate more than 2 sigma *above*       warning; critical pas
                                                            3 sigma
 sub_agents      more sub-agents than ever seen, or 2 sigma  warning; critical when
                 above the mean                             above max *and* 3 sigma
-node_count      node count more than 2 sigma from mean     info; warning past 3
+node_count      node count more than 2 sigma from mean,    info; warning past 3
+                and at least NODE_COUNT_MIN_DELTA nodes
+                away from it
 call_volume_    a tool, or one link to it, called more      warning past 3 sigma;
 spike           often than 3 sigma above the mean          critical past 5
 new_domain      a network destination never seen, and not   critical
@@ -86,6 +91,16 @@ known to be incomplete.
 message says how many sessions the baseline rests on: with two, a tool as
 ordinary as ``Read`` is "never seen", and a check that calls that critical is
 one an operator learns to skip. A rejected tool is critical regardless.
+
+**An unseen tool on an MCP server the baseline already knows** is a warning too,
+for the same reason. A server is approved as a unit — it is one entry in an MCP
+client's configuration — and its tools are discovered at run time, so a session
+that opens a page with ``preview_navigate`` where the baseline only ever saw
+``preview_open`` has reached for a neighbouring verb of a server it already
+uses, not for a new capability. Calling that critical is how a CI gate run with
+``--fail-on critical`` learns to be ignored. A tool whose server the baseline has
+never seen at all stays critical — that *is* a new capability — and a rejected
+tool stays critical whatever its server.
 
 Three baseline overrides change what ``new_tool`` and ``new_link`` consider
 normal, and they are decisions rather than statistics, so they win over what was
@@ -157,6 +172,39 @@ EGRESS_MIN_DELTA_BYTES = 10 * 1024
 #: operator's decision, not a statistic. Overridable per detector and from the
 #: command line (``--min-baseline-sessions``).
 MIN_BASELINE_SESSIONS = 5
+
+#: **How far the node count must be from the mean before it is worth a word.**
+#: An absolute floor, like the two volume checks have
+#: (:data:`CALL_MIN_DELTA_CALLS`), and for the same reason: the relative
+#: threshold alone fires on a difference nobody would call one. A baseline that
+#: never varied has a deviation of zero, so *any* difference is reported, and
+#: one node is the difference a session makes by searching for a tool it did not
+#: end up using. Measured on real sessions of one system, node counts of 10, 11
+#: and 12 produced an anomaly each, every one of them an ``info`` saying the
+#: system was "larger than usual" — which is noise, not a finding. Two nodes is
+#: the smallest difference that says something structural happened.
+NODE_COUNT_MIN_DELTA = 2
+
+#: Prefix and separator of an MCP tool name as every parser records it:
+#: ``mcp__<server>__<tool>``.
+MCP_TOOL_PREFIX = "mcp__"
+MCP_NAME_SEPARATOR = "__"
+
+
+def mcp_tool_parts(tool_name: str) -> tuple[str, str] | None:
+    """``(server, tool)`` of an MCP tool name, or None when it is not one.
+
+    ``mcp__preview__preview_navigate`` is ``("preview", "preview_navigate")``.
+    A name that carries the prefix but not a server *and* a tool
+    (``mcp__preview``, ``mcp____x``) is not one: it is returned as None rather
+    than split into an empty half, so nothing downstream groups unrelated tools
+    under a server called ``""``. The tool half may itself contain the
+    separator, since a server's own tool names are its business.
+    """
+    if not tool_name.startswith(MCP_TOOL_PREFIX):
+        return None
+    server, sep, tool = tool_name[len(MCP_TOOL_PREFIX):].partition(MCP_NAME_SEPARATOR)
+    return (server, tool) if sep and server and tool else None
 
 
 @dataclass
@@ -297,14 +345,38 @@ class AnomalyDetector:
         present = {n.name for n in graph.nodes.values() if n.kind == "tool"}
         return (present - b.known_tools - b.accepted_tools) | (present & b.rejected_tools)
 
+    def _known_mcp_siblings(self, tool_name: str) -> tuple[str, str, int] | None:
+        """``(server, tool, known tools of that server)`` when the baseline knows the server.
+
+        An MCP tool whose server already has at least one tool in
+        ``known_tools`` is a new verb of a server the operator configured, not a
+        new capability. None when the name is not an MCP tool, or when its
+        server is one the baseline has never seen.
+        """
+        parts = mcp_tool_parts(tool_name)
+        if parts is None:
+            return None
+        server, tool = parts
+        siblings = sum(1 for known in self.baseline.known_tools
+                       if (p := mcp_tool_parts(known)) is not None and p[0] == server)
+        return (server, tool, siblings) if siblings else None
+
     def _check_new_tools(self, graph: AgentGraph) -> list[Anomaly]:
         """Flag any tool the baseline does not vouch for.
 
-        Critical, with one exception: on a baseline of fewer than
-        :data:`MIN_BASELINE_SESSIONS` sessions an *unknown* tool is a warning,
-        because "never seen" says as much about the baseline as about the
-        session. A **rejected** tool stays critical however thin the baseline
-        is — it is a decision, and no number of sessions revises it.
+        Critical, with two exceptions, both of them cases where "never seen"
+        says more about the baseline than about the session:
+
+        * on a baseline of fewer than :data:`MIN_BASELINE_SESSIONS` sessions an
+          *unknown* tool is a warning;
+        * an unknown tool on an **MCP server the baseline already knows** is a
+          warning, and the message names the server and how many of its tools
+          were known. A server is configured as a unit and its tools are
+          discovered at run time, so one more verb of it is not a new
+          capability. A tool whose server is itself unseen stays critical.
+
+        A **rejected** tool stays critical in every case — it is a decision, and
+        neither a thin baseline nor a familiar server revises it.
         """
         out = []
         sessions = self.baseline.learned_from
@@ -322,9 +394,21 @@ class AnomalyDetector:
                 reference = "explicitly rejected by the operator"
                 detail += " — rejected, so it stays an anomaly across re-learns"
             else:
-                message = f"New tool never seen: {name}"
-                reference = (f"not in {len(self.baseline.known_tools)} known tools, "
-                             f"learned from {sessions} session(s)")
+                known_mcp = self._known_mcp_siblings(name)
+                if known_mcp is not None:
+                    server, tool, siblings = known_mcp
+                    severity = WARNING
+                    message = (f"New tool {tool} on known MCP server {server}, which had "
+                               f"{siblings} known tool{'' if siblings == 1 else 's'}")
+                    reference = (f"not in {len(self.baseline.known_tools)} known tools, but its "
+                                 f"server {server} has {siblings} of them")
+                    detail += (" — warning rather than critical: a server is configured as a unit "
+                               "and its tools are discovered at run time, so one more verb of a "
+                               "server the baseline already uses is not a new capability")
+                else:
+                    message = f"New tool never seen: {name}"
+                    reference = (f"not in {len(self.baseline.known_tools)} known tools, "
+                                 f"learned from {sessions} session(s)")
                 if self.thin_baseline:
                     severity = WARNING
                     detail += (f" — warning rather than critical: a baseline of {sessions} "
@@ -611,13 +695,23 @@ class AnomalyDetector:
                         graph.truncated_scans, f"limit reached: {', '.join(reasons)}", None, detail)]
 
     def _check_node_count(self, graph: AgentGraph) -> list[Anomaly]:
-        """Flag if total node count deviates > 2 std. Info past 2 sigma, warning past 3."""
+        """Flag if total node count deviates > 2 std. Info past 2 sigma, warning past 3.
+
+        An **absolute floor** applies first, as it does to the volume checks:
+        the count must also be at least :data:`NODE_COUNT_MIN_DELTA` nodes away
+        from the mean. Without it a baseline that never varied reports every
+        session that touched one extra tool, which on real sessions was an
+        ``info`` on nearly every scan and said nothing an operator could act on.
+        """
         b = self.baseline
         count = len(graph.nodes)
+        if abs(count - b.node_count_mean) < NODE_COUNT_MIN_DELTA:
+            return []                   # one node either way is not a structural change
         z = _z(count, b.node_count_mean, b.node_count_std)
         if z is None:
-            if abs(count - b.node_count_mean) <= _EPS:
-                return []
+            # The floor above already returned for a count at the mean, so a
+            # baseline with no deviation left to compare against reports this
+            # one: it is at least NODE_COUNT_MIN_DELTA nodes away.
             severity = INFO
         elif abs(z) <= 2:
             return []

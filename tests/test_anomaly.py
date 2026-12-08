@@ -93,6 +93,92 @@ def test_a_rejected_tool_is_critical_however_thin_the_baseline():
     assert "learned from" not in hits[0].baseline_value
 
 
+# --------------------------------------- a new tool on an MCP server already known
+#: A baseline that already uses one MCP server (`preview`, two tools) and not
+#: another. The four cases below differ only in which tool the session calls.
+def _mcp_baseline(**overrides) -> Baseline:
+    known = overrides.pop("known_tools",
+                          {"Bash", "mcp__preview__preview_open", "mcp__preview__preview_snapshot"})
+    fields = {"known_tools": known, "tool_frequency": dict.fromkeys(known, 1.0),
+              "known_links": {("claude", f"tool:{t}") for t in known},
+              "node_count_mean": 4.0, "node_count_std": 1.0}
+    fields.update(overrides)
+    return make_baseline(**fields)
+
+
+def _mcp_session(tool: str):
+    return session_graph("mcp", {"Bash": 10, tool: 4}, errors=1)
+
+
+def test_an_unseen_tool_on_a_known_mcp_server_is_a_warning():
+    """A server is configured as a unit, so one more of its verbs is not a new capability.
+
+    Measured on real sessions: a baseline that had seen `preview_open` and
+    `preview_snapshot` called `preview_navigate` critical, which is a CI gate
+    stopping on an agent that opened the same page a different way.
+    """
+    g = _mcp_session("mcp__preview__preview_navigate")
+    hits = [a for a in _detect(_mcp_baseline(), g).anomalies if a.category == "new_tool"]
+    assert len(hits) == 1 and hits[0].severity == "warning"
+    assert hits[0].message == ("New tool preview_navigate on known MCP server preview, "
+                               "which had 2 known tools")
+    assert hits[0].value == "mcp__preview__preview_navigate"
+    assert "its server preview has 2 of them" in hits[0].baseline_value
+    assert "discovered at run time" in hits[0].detail
+    assert not _detect(_mcp_baseline(), g).has_critical
+
+
+def test_the_message_counts_one_sibling_in_the_singular():
+    base = _mcp_baseline(known_tools={"Bash", "mcp__preview__preview_open"})
+    g = _mcp_session("mcp__preview__preview_navigate")
+    hits = [a for a in _detect(base, g).anomalies if a.category == "new_tool"]
+    assert hits[0].message.endswith("which had 1 known tool")
+
+
+def test_a_tool_on_an_unseen_mcp_server_is_still_critical():
+    """A server the baseline never saw *is* a new capability, whatever its tools are called."""
+    g = _mcp_session("mcp__deploy__deploy_release")
+    hits = [a for a in _detect(_mcp_baseline(), g).anomalies if a.category == "new_tool"]
+    assert len(hits) == 1 and hits[0].severity == "critical"
+    assert hits[0].message == "New tool never seen: mcp__deploy__deploy_release"
+    assert _detect(_mcp_baseline(), g).has_critical
+    # A name that carries the prefix but names no tool is not an MCP tool at all.
+    bare = _mcp_session("mcp__preview")
+    hits = [a for a in _detect(_mcp_baseline(), bare).anomalies if a.category == "new_tool"]
+    assert [a.severity for a in hits] == ["critical"]
+
+
+def test_a_rejected_tool_on_a_known_mcp_server_is_critical():
+    """An operator's decision is not revised by the server being familiar."""
+    g = _mcp_session("mcp__preview__preview_navigate")
+    base = _mcp_baseline()
+    base.rejected_tools.add("mcp__preview__preview_navigate")
+    hits = [a for a in _detect(base, g).anomalies if a.category == "new_tool"]
+    assert len(hits) == 1 and hits[0].severity == "critical"
+    assert hits[0].message == "Rejected tool used: mcp__preview__preview_navigate"
+    assert "known MCP server" not in hits[0].message
+
+
+def test_the_thin_baseline_rule_still_applies_beside_the_mcp_rule():
+    """Both reasons to downgrade are independent, and neither cancels the other."""
+    from agent_certify.anomaly import MIN_BASELINE_SESSIONS, mcp_tool_parts
+
+    thin = _mcp_baseline(learned_from=MIN_BASELINE_SESSIONS - 1)
+    # A plain tool on a thin baseline: warning, for the thin-baseline reason.
+    plain = [a for a in _detect(thin, _mcp_session("deploy")).anomalies if a.category == "new_tool"]
+    assert [a.severity for a in plain] == ["warning"]
+    assert "under the 5 this needs" in plain[0].detail
+    # An MCP tool of a known server on a thin baseline: warning, and the detail
+    # gives both reasons rather than dropping one.
+    both = [a for a in _detect(thin, _mcp_session("mcp__preview__preview_navigate")).anomalies
+            if a.category == "new_tool"]
+    assert [a.severity for a in both] == ["warning"]
+    assert "discovered at run time" in both[0].detail and "under the 5 this needs" in both[0].detail
+    # And the server rule does not depend on the baseline being thin.
+    assert mcp_tool_parts("mcp__preview__preview_navigate") == ("preview", "preview_navigate")
+    assert mcp_tool_parts("Bash") is None
+
+
 def test_new_link_is_warning():
     g = _normal(cross_links=1)                      # tool:Bash -> tool:Read, never seen
     links = [a for a in _detect(make_baseline(fi_std=1.0), g).anomalies if a.category == "new_link"]
@@ -174,6 +260,55 @@ def test_node_count_info_then_warning():
     g = session_graph("bigger", dict.fromkeys(tools, 4), errors=1)
     nodes = next(a for a in _detect(base, g).anomalies if a.category == "node_count")
     assert nodes.severity == "warning" and nodes.z_score == pytest.approx(4.0)
+
+
+def test_one_node_either_way_is_not_reported():
+    """NODE_COUNT_MIN_DELTA: the floor holds even when the baseline never varied.
+
+    A baseline with no variation reports *any* difference, and one node is the
+    difference a session makes by searching for a tool it did not end up using.
+    On real sessions of one system, node counts of 10, 11 and 12 each produced
+    an `info` saying the system was "larger than usual" — three alerts, nothing
+    to act on.
+    """
+    from agent_certify.anomaly import NODE_COUNT_MIN_DELTA
+
+    assert NODE_COUNT_MIN_DELTA == 2
+    tools = ("Bash", "Read", "Write", "Grep", "Edit", "Glob")
+    base = make_baseline(known_tools=set(tools), tool_frequency=dict.fromkeys(tools, 1.0),
+                         known_links={("claude", f"tool:{t}") for t in tools},
+                         node_count_mean=4.0, node_count_std=0.0)   # no variation at all
+    # claude + 4 tools = 5 nodes: one above the mean, and no longer a finding.
+    g = session_graph("plus-one", dict.fromkeys(tools[:4], 4), errors=1)
+    assert len(g.nodes) == 5
+    assert [a for a in _detect(base, g).anomalies if a.category == "node_count"] == []
+    # One *below* it is not a finding either; the floor is symmetric.
+    g = session_graph("minus-one", dict.fromkeys(tools[:2], 4), errors=1)
+    assert len(g.nodes) == 3
+    assert [a for a in _detect(base, g).anomalies if a.category == "node_count"] == []
+
+
+def test_two_nodes_away_still_fires_as_before():
+    """The floor removes the ±1 case and changes nothing else."""
+    tools = ("Bash", "Read", "Write", "Grep", "Edit", "Glob")
+    base = make_baseline(known_tools=set(tools), tool_frequency=dict.fromkeys(tools, 1.0),
+                         known_links={("claude", f"tool:{t}") for t in tools},
+                         node_count_mean=4.0, node_count_std=0.0)
+    # claude + 5 tools = 6 nodes, two above a baseline that never varied: info,
+    # with no z-score, exactly as it was before the floor existed.
+    g = session_graph("plus-two", dict.fromkeys(tools[:5], 4), errors=1)
+    assert len(g.nodes) == 6
+    nodes = next(a for a in _detect(base, g).anomalies if a.category == "node_count")
+    assert nodes.severity == "info" and nodes.z_score is None and nodes.value == 6
+    assert nodes.detail == "System is larger than usual"
+    # And with a deviation to compare against, the sigma rules are untouched:
+    # 7 nodes against 4 ± 1 is z = 3, which is info (warning needs *past* 3).
+    spread = make_baseline(known_tools=set(tools), tool_frequency=dict.fromkeys(tools, 1.0),
+                           known_links={("claude", f"tool:{t}") for t in tools},
+                           node_count_mean=4.0, node_count_std=1.0)
+    g = session_graph("plus-three", dict.fromkeys(tools, 4), errors=1)
+    nodes = next(a for a in _detect(spread, g).anomalies if a.category == "node_count")
+    assert nodes.severity == "info" and nodes.z_score == pytest.approx(3.0)
 
 
 def test_report_order_and_json():
